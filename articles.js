@@ -16,7 +16,6 @@
     "'": "&#39;"
   })[c]);
 
-  // Generate the same slug used by the Cloudflare publisher.
   const slug = s => String(s || "article")
     .toLowerCase()
     .normalize("NFKD")
@@ -25,35 +24,50 @@
     .replace(/^-|-$/g, "")
     .slice(0, 80) || "article";
 
-  // Check whether an individual HTML article exists.
-  async function hasHtmlPage(article) {
-    const filename =
-      `articles/${slug(article.slug || article.title)}.html`;
-
-    if (pageCache.has(filename)) {
-      return pageCache.get(filename);
+  async function pageExists(path) {
+    if (pageCache.has(path)) {
+      return pageCache.get(path);
     }
 
     try {
-      const response = await fetch(filename, {
+      const response = await fetch(path, {
         method: "HEAD",
         cache: "no-store"
       });
 
       const exists = response.ok;
-      pageCache.set(filename, exists);
-
+      pageCache.set(path, exists);
       return exists;
     } catch (error) {
       console.error("Article page check failed:", error);
-      pageCache.set(filename, false);
+      pageCache.set(path, false);
       return false;
     }
   }
 
+  async function getArticleUrl(article) {
+    const articleSlug = slug(article.slug || article.title);
+
+    // 1. Check the new clean URL.
+    const cleanUrl = `articles/${articleSlug}/`;
+
+    if (await pageExists(cleanUrl)) {
+      return cleanUrl;
+    }
+
+    // 2. Check the old .html URL.
+    const oldUrl = `articles/${articleSlug}.html`;
+
+    if (await pageExists(oldUrl)) {
+      return oldUrl;
+    }
+
+    // 3. Fall back to the Firebase article viewer.
+    return `article.html?id=${encodeURIComponent(article.id)}`;
+  }
+
   async function render() {
     const version = ++renderVersion;
-
     const q = (search.value || "").trim().toLowerCase();
 
     const rows = items.filter(a =>
@@ -79,25 +93,13 @@
       return;
     }
 
-    // Check each article before deciding where its card should link.
     const resolvedRows = await Promise.all(
-      rows.map(async a => {
-        const articleSlug = slug(a.slug || a.title);
-
-        const newPageExists = await hasHtmlPage(a);
-
-        const url = newPageExists
-          ? `articles/${articleSlug}.html`
-          : `article.html?id=${encodeURIComponent(a.id)}`;
-
-        return {
-          ...a,
-          articleUrl: url
-        };
-      })
+      rows.map(async a => ({
+        ...a,
+        articleUrl: await getArticleUrl(a)
+      }))
     );
 
-    // Prevent an older search request from replacing newer results.
     if (version !== renderVersion) return;
 
     list.innerHTML = resolvedRows.map(a => {
